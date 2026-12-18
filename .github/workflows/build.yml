@@ -1,0 +1,97 @@
+name: build
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows-x64:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # Official xmake action. It installs xmake only; xmake finds the Visual
+      # Studio (MSVC) and Windows SDK that are preinstalled on windows-latest.
+      - name: Set up xmake
+        uses: xmake-io/github-action-setup-xmake@v1
+        with:
+          xmake-version: latest
+
+      - name: Show toolchain (informational)
+        continue-on-error: true
+        run: |
+          xmake --version
+          & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
+          Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\Include" | Select-Object -ExpandProperty Name
+
+      # ---- release: hengam.exe
+      - name: Configure release x64
+        run: xmake f -m release -a x64 -y
+      - name: Build release x64
+        run: xmake -v -y
+
+      # ---- debug: hengam.exe
+      - name: Configure debug x64
+        run: xmake f -m debug -a x64 -y
+      - name: Build debug x64
+        run: xmake -v -y
+
+      # ---- release: setup.exe (appends hengam.exe + HENGAMPG1 + u64le length)
+      - name: Configure release x64 for setup
+        run: xmake f -m release -a x64 -y
+      - name: Build setup
+        run: xmake build -v -y setup
+
+      - name: Verify setup.exe trailer and payload
+        run: ./.github/scripts/verify-setup.ps1
+
+      # A second build must strip the old trailer instead of appending another.
+      - name: Rebuild setup
+        run: xmake build -v -y setup
+      - name: Verify setup.exe again after the rebuild
+        run: ./.github/scripts/verify-setup.ps1
+
+      - name: Upload hengam.exe (release)
+        uses: actions/upload-artifact@v4
+        with:
+          name: hengam-exe-release-x64
+          path: build/windows/x64/release/hengam.exe
+          if-no-files-found: error
+
+      - name: Upload setup.exe (release)
+        uses: actions/upload-artifact@v4
+        with:
+          name: setup-exe-release-x64
+          path: build/windows/x64/release/setup.exe
+          if-no-files-found: error
+
+      - name: Upload debug binaries
+        uses: actions/upload-artifact@v4
+        with:
+          name: hengam-debug-x64
+          path: |
+            build/windows/x64/debug/*.exe
+            build/windows/x64/debug/*.pdb
+          if-no-files-found: warn
+
+      # Informational only: lists warnings that would fail a /WX build. It runs
+      # after the uploads and never fails the job.
+      - name: Strict warnings build (informational)
+        continue-on-error: true
+        run: |
+          xmake f -m release -a x64 --warnings_as_errors=y -y
+          xmake -r -v -y
